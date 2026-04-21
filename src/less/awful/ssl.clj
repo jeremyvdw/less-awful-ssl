@@ -1,34 +1,25 @@
 (ns less.awful.ssl
   "Interacting with the Java crypto APIs is one of the worst things you can do
   as a developer. I'm so sorry about all of this."
-  (:use [clojure.java.io :only [input-stream reader file]]
-        [clojure.string :only [join]])
-  (:require clojure.stacktrace)
-  (:import (java.io FileInputStream
-                    BufferedReader
-                    InputStreamReader
-                    PrintWriter)
-           (java.security Key
-                          KeyPair
-                          KeyStore
-                          KeyFactory
-                          PublicKey
-                          PrivateKey)
-           (java.security.cert Certificate
-                               CertificateFactory)
-           (java.security.spec PKCS8EncodedKeySpec)
-           (java.net InetSocketAddress)
-           (javax.net.ssl SSLContext
-                          SSLSocket
-                          SSLServerSocket
-                          SSLServerSocketFactory
-                          SSLSocketFactory
-                          KeyManager
-                          KeyManagerFactory
-                          TrustManager
-                          TrustManagerFactory
-                          X509KeyManager
-                          X509TrustManager)))
+  (:require
+   [clojure.java.io :as io]
+   clojure.stacktrace)
+  (:import
+   (java.io BufferedReader InputStreamReader PrintWriter)
+   (java.net InetSocketAddress)
+   (java.security KeyFactory KeyStore)
+   (java.security.cert Certificate CertificateFactory)
+   (java.security.spec PKCS8EncodedKeySpec)
+   (javax.net.ssl
+    KeyManager
+    KeyManagerFactory
+    SSLContext
+    SSLServerSocket
+    SSLSocket
+    TrustManager
+    TrustManagerFactory
+    X509KeyManager
+    X509TrustManager)))
 
 (defmacro base64->binary [string]
   (if (try (import 'java.util.Base64)
@@ -52,40 +43,30 @@
   stored in memory."
   (char-array "GheesBetDyPhuvwotNolofamLydMues9"))
 
-(defn ^Certificate load-certificate
+(defn load-certificate
   "Loads an X.509 certificate from a file."
-  [file]
-  (with-open [stream (input-stream file)]
+  ^Certificate [file]
+  (with-open [stream (io/input-stream file)]
     (.generateCertificate x509-cert-factory stream)))
 
 (defn ^"[Ljava.security.cert.Certificate;" load-certificate-chain
   "Loads an X.509 certificate chain from a file."
   [file]
-  (with-open [stream (input-stream file)]
+  (with-open [stream (io/input-stream file)]
     (let [^"[Ljava.security.cert.Certificate;" ar (make-array Certificate 0)]
       (.toArray (.generateCertificates x509-cert-factory stream) ar))))
-
-(defn public-key
-  "Loads a public key from a .crt file."
-  [file]
-  (.getPublicKey (load-certificate file)))
 
 (defn private-key
   "Loads a private key from a PKCS8 file."
   [file]
   (->> file
-    slurp
+       slurp
     ; LOL Java
-    (re-find #"(?ms)^-----BEGIN ?.*? PRIVATE KEY-----$(.+)^-----END ?.*? PRIVATE KEY-----$")
-    last
-    base64->binary
-    PKCS8EncodedKeySpec.
-    (.generatePrivate rsa-key-factory)))
-
-(defn key-pair
-  "Creates a KeyPair from a public and private key"
-  [public-key private-key]
-  (KeyPair. public-key private-key))
+       (re-find #"(?ms)^-----BEGIN ?.*? PRIVATE KEY-----$(.+)^-----END ?.*? PRIVATE KEY-----$")
+       last
+       base64->binary
+       PKCS8EncodedKeySpec.
+       (.generatePrivate rsa-key-factory)))
 
 (defn key-store
   "Makes a keystore from a PKCS8 private key file, a public cert file, and the
@@ -114,9 +95,9 @@
     ; so we'll defensively lock before mutating here:
     (locking factory
       (->> (doto factory (.init key-store))
-        .getTrustManagers
-        (filter (partial instance? X509TrustManager))
-        first))))
+           .getTrustManagers
+           (filter (partial instance? X509TrustManager))
+           first))))
 
 (defn key-manager
   "An X.509 key manager for a KeyStore."
@@ -129,7 +110,6 @@
             first))))
   ([key-store]
    (key-manager key-store key-store-password)))
-
 
 (defn ssl-context-generator
   "Returns a function that yields SSL contexts. Takes a PKCS8 key file, a
@@ -169,49 +149,24 @@
   (^SSLContext [ca-cert-file]
    ((ssl-context-generator ca-cert-file))))
 
-(defn ssl-p12-context-generator
-      "Returns a function that yields an SSL contexts. Takes a PKCS12 key/cert file, the
-      password for the PKCS12 file, and a CA certificate that was used to sign the PKCS12."
-      [p12 password ca-cert-file]
-      (let [fin (input-stream p12)
-            ks (KeyStore/getInstance "PKCS12")]
-           (fn build-context []
-               (.load ks fin password)
-               (let [km (key-manager ks password)
-                     tm (trust-manager (trust-store ca-cert-file))]
-                    (doto (SSLContext/getInstance "TLSv1.2")
-                          (.init (into-array KeyManager [km])
-                                 (into-array TrustManager [tm])
-                                 nil))))))
-
-(defn ssl-p12-context
-      "Given a PKCS12 key/cert file, the password, and a CA certificate that was used
-      to sign the PKCS12, return an SSL Context"
-      [p12 password ca-cert-file]
-      ((ssl-p12-context-generator p12 password ca-cert-file)))
-
-(defn ssl-context->engine
-  [ctx]
-  (.createSSLEngine ^SSLContext ctx))
-
 (def enabled-protocols
   "An array of protocols we support."
   (into-array String ["TLSv1.3" "TLSv1.2" "TLSv1.1" "TLSv1"]))
 
-(defn ^SSLServerSocket server-socket
+(defn server-socket
   "Given an SSL context, makes a server SSLSocket."
-  [^SSLContext context ^String host port]
+  ^SSLServerSocket [^SSLContext context ^String host port]
   (let [^SSLServerSocket sock (.. context
-                               getServerSocketFactory
-                               createServerSocket)]
+                                  getServerSocketFactory
+                                  createServerSocket)]
     (doto sock
       (.bind (InetSocketAddress. host ^int port))
       (.setNeedClientAuth true)
       (.setEnabledProtocols enabled-protocols))))
 
-(defn ^SSLSocket socket
+(defn socket
   "Given an SSL context, makes a client SSLSocket."
-  [^SSLContext context ^String host port]
+  ^SSLSocket [^SSLContext context ^String host port]
   (let [^SSLSocket sock (-> context
                             .getSocketFactory
                             (.createSocket host ^int port))]
@@ -235,15 +190,15 @@
             (with-open [server (server-socket (ssl-context server-key-file
                                                            server-cert-file
                                                            ca-cert-file)
-                                 "localhost"
-                                 port)]
+                                              "localhost"
+                                              port)]
               (prn :accepting)
               (deliver started :ready)
               (with-open [sock (.accept server)
                           in  (-> sock
-                                .getInputStream
-                                InputStreamReader.
-                                BufferedReader.)
+                                  .getInputStream
+                                  InputStreamReader.
+                                  BufferedReader.)
                           out (PrintWriter. (.getOutputStream sock))]
                 (prn :accepted)
                 (loop []
@@ -264,12 +219,12 @@
     (with-open [sock (socket (ssl-context client-key-file
                                           client-cert-file
                                           ca-cert-file)
-                       "localhost"
-                       port)
+                             "localhost"
+                             port)
                 in (-> sock
-                     .getInputStream
-                     InputStreamReader.
-                     BufferedReader.)
+                       .getInputStream
+                       InputStreamReader.
+                       BufferedReader.)
                 out (PrintWriter. (.getOutputStream sock))]
       (prn :connected)
       (.println out "hi")
@@ -284,3 +239,11 @@
 
     (prn :waiting-for-server)
     @server))
+
+(comment
+  (test-ssl
+   "resources/client-key.pem"
+   "resources/client-cert.pem"
+   "resources/server-key.pem"
+   "resources/server-cert.pem"
+   "resources/ca-cert.pem"))

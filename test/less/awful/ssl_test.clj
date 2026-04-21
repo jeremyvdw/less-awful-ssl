@@ -1,5 +1,5 @@
 (ns less.awful.ssl-test
-  (:require [clojure.test :refer :all]
+  (:require [clojure.test :refer [deftest is testing]]
             [less.awful.ssl :as ssl])
   (:import (java.nio.charset StandardCharsets)))
 
